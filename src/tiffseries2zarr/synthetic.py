@@ -45,3 +45,53 @@ def make_synthetic_tiffs(
             tifffile.imwrite(path, data, kind="ome", photometric="minisblack", metadata=metadata)
             paths.append(path)
     return paths
+
+
+def make_cells3d_tiffs(
+    output_dir,
+    n_timepoints=5,
+    n_points=1,
+    n_channels=2,
+    pixel_size_um=0.26,
+    channel_names=None,
+):
+    """Write CYX OME-TIFFs from skimage's cells3d (Z used as time), cycling data if more T/C are requested."""
+    # Optional dependency (demo group); cells3d also needs pooch to download.
+    try:
+        from skimage.data import cells3d
+        cells = cells3d()  # (Z, C, Y, X) = (60, 2, 256, 256), uint16
+    except ImportError as e:
+        raise ImportError("skimage and pooch are required for make_cells3d_tiffs") from e
+
+
+    src_t, src_c = cells.shape[:2]
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if channel_names is None:
+        base = ["membrane", "nuclei"]
+        channel_names = [
+            base[c % src_c] if c < src_c else f"{base[c % src_c]} {c // src_c}"
+            for c in range(n_channels)
+        ]
+    if len(channel_names) != n_channels:
+        raise ValueError("channel_names must have length n_channels")
+
+    metadata = {
+        "axes": "CYX",
+        "PhysicalSizeX": pixel_size_um,
+        "PhysicalSizeXUnit": "µm",
+        "PhysicalSizeY": pixel_size_um,
+        "PhysicalSizeYUnit": "µm",
+        "Channel": {"Name": list(channel_names)},
+    }
+
+    channel_idx = np.arange(n_channels) % src_c
+    paths = []
+    for p in range(n_points):
+        for t in range(n_timepoints):
+            data = cells[t % src_t, channel_idx]
+            path = output_dir / f"Time{t:04d}_Point{p:04d}.tiff"
+            tifffile.imwrite(path, data, kind="ome", photometric="minisblack", metadata=metadata)
+            paths.append(path)
+    return paths

@@ -37,6 +37,12 @@ dependencies = [
   "ome-zarr>=0.12",
   "bioio-ome-tiff",
 ]
+[project.optional-dependencies]
+demo = [
+    "scikit-image",
+    "pooch",
+    "matplotlib",
+]
 
 [project.urls]
 Homepage = "https://github.com/guiwitz/tiffseries2zarr"
