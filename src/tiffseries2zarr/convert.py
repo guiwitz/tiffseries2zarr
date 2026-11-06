@@ -69,52 +69,6 @@ def extract_time_point(filename):
     fields = parse_filename(filename)
     return fields["Time"], fields["Point"]
 
-
-def make_synthetic_tiffs(
-    output_dir,
-    n_timepoints=5,
-    n_points=1,
-    n_channels=3,
-    shape_yx=(256, 256),
-    dtype=np.uint8,
-    pixel_size_um=1.85,
-    channel_names=None,
-    seed=0,
-):
-    """Write random CYX OME-TIFFs named TimeXXXX_PointYYYY.tiff and return their paths."""
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    dtype = np.dtype(dtype)
-    if channel_names is None:
-        channel_names = [f"Channel {c}" for c in range(n_channels)]
-    if len(channel_names) != n_channels:
-        raise ValueError("channel_names must have length n_channels")
-
-    rng = np.random.default_rng(seed)
-    high = np.iinfo(dtype).max if np.issubdtype(dtype, np.integer) else 1.0
-    metadata = {
-        "axes": "CYX",
-        "PhysicalSizeX": pixel_size_um,
-        "PhysicalSizeXUnit": "µm",
-        "PhysicalSizeY": pixel_size_um,
-        "PhysicalSizeYUnit": "µm",
-        "Channel": {"Name": list(channel_names)},
-    }
-
-    paths = []
-    for p in range(n_points):
-        for t in range(n_timepoints):
-            if np.issubdtype(dtype, np.integer):
-                data = rng.integers(0, high, size=(n_channels, *shape_yx), dtype=dtype, endpoint=True)
-            else:
-                data = rng.random((n_channels, *shape_yx)).astype(dtype)
-            path = output_dir / f"Time{t:04d}_Point{p:04d}.tiff"
-            # kind="ome" is needed because the .tiff name lacks ".ome."
-            tifffile.imwrite(path, data, kind="ome", photometric="minisblack", metadata=metadata)
-            paths.append(path)
-    return paths
-
-
 DEFAULT_METADATA = {
     "physical_size_x": 1.0,
     "physical_size_y": 1.0,
@@ -289,22 +243,6 @@ def _series_name(fields, output_prefix, output_name):
     parts = [output_prefix] if output_prefix else []
     parts += [f"{k}{v}" for k, v in fields.items()]
     return "_".join(parts) or "series"
-
-def read_timepoint(zarr_path, t):
-    """Return (CYX array, metadata) for time index ``t`` of an OME-Zarr written by write_tiffs_to_zarr."""
-    root = zarr.open_group(str(zarr_path), mode="r")
-    ome = root.attrs["ome"]
-    dataset = ome["multiscales"][0]["datasets"][0]
-    arr = root[dataset["path"]]
-    if not -arr.shape[0] <= t < arr.shape[0]:
-        raise IndexError(f"time index {t} out of range for {arr.shape[0]} time points")
-    channels = ome.get("omero", {}).get("channels", [])
-    metadata = {
-        "scale_yx": tuple(dataset["coordinateTransformations"][0]["scale"][-2:]),
-        "channel_names": [c.get("label") for c in channels],
-        "channel_colors": ["#" + c["color"] for c in channels if "color" in c],
-    }
-    return arr[t], metadata
 
 def convert_folder_to_zarr(
     input_dir,
