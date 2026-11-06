@@ -1,0 +1,83 @@
+[build-system]
+requires = ["setuptools>=77", "setuptools_scm[toml]>=7"]
+build-backend = "setuptools.build_meta"
+
+
+[project]
+name = "tiffseries2zarr"
+authors = [
+  { name = "Guillaume Witz", email = "guillaume.witz@unibe.ch" },
+]
+description = "A packge to convert series of tiff files (fovs, time etc.) to zarr with optimized chunking and sharding"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+classifiers = [
+  "Development Status :: 1 - Planning",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering",
+  "Typing :: Typed",
+]
+dynamic = ["version"]
+dependencies = [
+  "numpy",
+  "tifffile",
+  "dask[array]",
+  "zarr>=3",
+  "ome-zarr>=0.12",
+  "bioio-ome-tiff",
+]
+
+[project.urls]
+Homepage = "https://github.com/guiwitz/tiffseries2zarr"
+"Bug Tracker" = "https://github.com/guiwitz/tiffseries2zarr/issues"
+Discussions = "https://github.com/guiwitz/tiffseries2zarr/discussions"
+Changelog = "https://github.com/guiwitz/tiffseries2zarr/releases"
+
+
+[dependency-groups]
+test = [
+  "pytest >=9",
+  "pytest-cov >=7",
+]
+dev = [
+  { include-group = "test" },
+]
+docs = [
+    "zensical>=0.0.20",
+]
+
+
+[tool.setuptools_scm]
+write_to = "src/tiffseries2zarr/_version.py"
+
+
+[tool.pytest]
+minversion = "9.0"
+addopts = ["-ra", "--showlocals"]
+strict = true
+filterwarnings = [
+  "error",
+]
+log_level = "INFO"
+testpaths = [
+  "tests",
+]
+
+
+[tool.coverage]
+run.source = ["tiffseries2zarr"]
+report.exclude_also = [
+  '\.\.\.',
+  'if typing.TYPE_CHECKING:',
+]

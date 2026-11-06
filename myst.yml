@@ -1,0 +1,13 @@
+# See docs at: https://mystmd.org/guide/frontmatter
+version: 1
+project:
+  title: tiffseries2zarr
+  description: Convert series of tiffs to zarr format
+  authors: 
+    - name: Guillaume Witz
+  toc:
+    - file: docs/index
+site:
+  template: book-theme
+  options:
+      #logo: images/course_logo.png
