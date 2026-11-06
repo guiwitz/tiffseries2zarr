@@ -1,29 +1,102 @@
 # tiffseries2zarr
 
-[![Actions Status][actions-badge]][actions-link]
-[![Documentation Status][rtd-badge]][rtd-link]
+[![License BSD-3](https://img.shields.io/pypi/l/tiffseries2zarr.svg?color=green)](https://github.com/guiwitz/tiffseries2zarr/raw/main/LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/tiffseries2zarr.svg?color=green)](https://pypi.org/project/tiffseries2zarr)
+[![Python Version](https://img.shields.io/pypi/pyversions/tiffseries2zarr.svg?color=green)](https://python.org)
+[![tests](https://github.com/guiwitz/tiffseries2zarr/workflows/tests/badge.svg)](https://github.com/guiwitz/tiffseries2zarr/actions)
 
-[![PyPI version][pypi-version]][pypi-link]
-[![Conda-Forge][conda-badge]][conda-link]
-[![PyPI platforms][pypi-platforms]][pypi-link]
+Convert folders of TIFF files (one file per time point, position, channel, …) into
+[OME-Zarr](https://ngff.openmicroscopy.org/) (zarr v3) stores with chunking and
+sharding suited to time-lapse data.
 
-[![GitHub Discussion][github-discussions-badge]][github-discussions-link]
+- Files are grouped into series (e.g. one per position/FOV) from their file names
+  using a regex or a simple template such as `"Time{t}_Point{p}"`.
+- Each series is written as a `TCYX` OME-Zarr: one TIFF = one chunk, consecutive
+  time points are grouped into shards of a configurable size.
+- Physical pixel size, time increment and channel names are taken from the
+  OME-TIFF metadata of the first file (with fallbacks/overrides for plain TIFFs).
+- Channel colors and contrast windows are written to the `omero` block, so the
+  output opens directly in viewers such as napari (napari-ome-zarr).
+- Files can be lazily read with dask, so datasets larger than memory are supported.
 
-[![Coverage][coverage-badge]][coverage-link]
+## Installation
 
-<!-- prettier-ignore-start -->
-[actions-badge]:            https://github.com/guiwitz/tiffseries2zarr/actions/workflows/ci.yml/badge.svg
-[actions-link]:             https://github.com/guiwitz/tiffseries2zarr/actions
-[conda-badge]:              https://img.shields.io/conda/vn/conda-forge/tiffseries2zarr
-[conda-link]:               https://github.com/conda-forge/tiffseries2zarr-feedstock
-[github-discussions-badge]: https://img.shields.io/static/v1?label=Discussions&message=Ask&color=blue&logo=github
-[github-discussions-link]:  https://github.com/guiwitz/tiffseries2zarr/discussions
-[pypi-link]:                https://pypi.org/project/tiffseries2zarr/
-[pypi-platforms]:           https://img.shields.io/pypi/pyversions/tiffseries2zarr
-[pypi-version]:             https://img.shields.io/pypi/v/tiffseries2zarr
-[rtd-badge]:                https://readthedocs.org/projects/tiffseries2zarr/badge/?version=latest
-[rtd-link]:                 https://tiffseries2zarr.readthedocs.io/en/latest/?badge=latest
-[coverage-badge]:           https://codecov.io/github/guiwitz/tiffseries2zarr/branch/main/graph/badge.svg
-[coverage-link]:            https://codecov.io/github/guiwitz/tiffseries2zarr
+```bash
+pip install git+https://github.com/guiwitz/tiffseries2zarr.git
+```
 
-<!-- prettier-ignore-end -->
+To run the demo notebook in `docs/`, install the `demo` dependency group from a
+local clone (`uv sync --group demo` or `pip install --group demo .`).
+
+## Usage
+
+### Convert a folder
+
+Input TIFFs must be `YX` or `CYX`. By default, file names are expected to look
+like `Time0000_Point0001.tiff` (Squid naming); each `Point` becomes one store.
+
+```python
+from tiffseries2zarr import convert
+
+convert.convert_folder_to_zarr(
+    "path/to/tiffs",
+    "path/to/output",
+    output_prefix="experiment",
+    shard_size_gb=1,          # None = all time points in one shard
+    compression="zstd",       # see convert.COMPRESSIONS
+)
+# -> path/to/output/experiment_Point0.zarr, experiment_Point1.zarr, ...
+```
+
+### Custom file names
+
+Use a template (`{name}` matches digits, `{name:s}` matches letters/digits/dashes)
+or a regex with named groups. `time_key` orders frames, `channel_key` (optional)
+stacks separate per-channel files along C, and all other fields define the series.
+
+```python
+# e.g. A01_t003_chGFP.tif, A01_t003_chRFP.tif, B02_t000_chGFP.tif, ...
+convert.convert_folder_to_zarr(
+    "path/to/tiffs",
+    "path/to/output",
+    pattern="{well:s}_t{t}_ch{c:s}",
+    time_key="t",
+    channel_key="c",
+    output_name="{prefix}_{well}",
+    metadata_overrides={"physical_size_x": 0.65, "physical_size_y": 0.65},
+)
+```
+
+Set `recursive=True` to search subfolders (the pattern is then matched against
+the path relative to the input folder) and `skip_unmatched=True` to ignore files
+that don't match.
+
+### Convert an explicit list of files
+
+```python
+convert.write_tiffs_to_zarr(
+    ["t0.tif", "t1.tif", "t2.tif"],   # time-ordered; an entry may be a list of channel files
+    output_path="out.zarr",
+    shard_size_gb=0.5,
+)
+```
+
+### Read the output
+
+```python
+from tiffseries2zarr import reader
+
+reader.read_dimension("out.zarr")                 # (T, C, Y, X)
+img, meta = reader.read_timepoint("out.zarr", 0)  # CYX array + scale, channel names/colors
+plane = reader.read_single_plane("out.zarr", t=0, c=1)  # YX array
+```
+
+### Synthetic test data
+
+```python
+from tiffseries2zarr import synthetic
+
+synthetic.make_synthetic_tiffs("synthetic", n_timepoints=10, n_points=2, n_channels=3)
+synthetic.make_cells3d_tiffs("cells", n_timepoints=20, n_points=3)  # requires the demo group
+```
+
