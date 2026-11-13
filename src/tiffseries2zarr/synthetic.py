@@ -54,8 +54,21 @@ def make_cells3d_tiffs(
     n_channels=2,
     pixel_size_um=0.26,
     channel_names=None,
+    volumetric=False,
+    n_z=None,
+    z_step_um=0.29,
 ):
-    """Write CYX OME-TIFFs from skimage's cells3d (Z used as time), cycling data if more T/C are requested."""
+    """
+    Write OME-TIFFs named TimeXXXX_PointYYYY.tiff from skimage's cells3d.
+
+    - ``volumetric=False``: CYX files, the Z planes of cells3d are used as time
+      points (cycled if more are requested).
+    - ``volumetric=True``: ZCYX files holding the cells3d volume (first ``n_z``
+      planes, all if None); the same volume is saved for every time point and
+      position, with a z step of ``z_step_um``.
+
+    Channels are cycled if more than the 2 source channels are requested.
+    """
     # Optional dependency (demo group); cells3d also needs pooch to download.
     try:
         from skimage.data import cells3d
@@ -78,19 +91,23 @@ def make_cells3d_tiffs(
         raise ValueError("channel_names must have length n_channels")
 
     metadata = {
-        "axes": "CYX",
+        "axes": "ZCYX" if volumetric else "CYX",
         "PhysicalSizeX": pixel_size_um,
         "PhysicalSizeXUnit": "µm",
         "PhysicalSizeY": pixel_size_um,
         "PhysicalSizeYUnit": "µm",
         "Channel": {"Name": list(channel_names)},
     }
+    if volumetric:
+        metadata.update({"PhysicalSizeZ": z_step_um, "PhysicalSizeZUnit": "µm"})
 
     channel_idx = np.arange(n_channels) % src_c
+    if volumetric:
+        volume = cells[:n_z][:, channel_idx]
     paths = []
     for p in range(n_points):
         for t in range(n_timepoints):
-            data = cells[t % src_t, channel_idx]
+            data = volume if volumetric else cells[t % src_t, channel_idx]
             path = output_dir / f"Time{t:04d}_Point{p:04d}.tiff"
             tifffile.imwrite(path, data, kind="ome", photometric="minisblack", metadata=metadata)
             paths.append(path)

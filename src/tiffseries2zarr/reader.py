@@ -1,7 +1,7 @@
 import zarr
 
 def read_timepoint(zarr_path, t):
-    """Return (CYX array, metadata) for time index ``t`` of an OME-Zarr written by write_tiffs_to_zarr."""
+    """Return (CYX or CZYX array, metadata) for time index ``t`` of an OME-Zarr written by write_tiffs_to_zarr."""
     root = zarr.open_group(str(zarr_path), mode="r")
     ome = root.attrs["ome"]
     dataset = ome["multiscales"][0]["datasets"][0]
@@ -17,7 +17,7 @@ def read_timepoint(zarr_path, t):
     return arr[t], metadata
 
 def read_single_plane(zarr_path, t, c):
-    """Return a single plane (1x1x1 array) for the specified time, channel, Y, X indices."""
+    """Return the YX plane (ZYX stack for volumetric stores) for time ``t`` and channel ``c``."""
     root = zarr.open_group(str(zarr_path), mode="r")
     ome = root.attrs["ome"]
     dataset = ome["multiscales"][0]["datasets"][0]
@@ -29,7 +29,7 @@ def read_single_plane(zarr_path, t, c):
     return arr[t, c, :, :]
 
 def read_dimension(zarr_path):
-    """Return the shape of the OME-Zarr array (time, channels, Y, X)."""
+    """Return the shape of the OME-Zarr array (T, C, Y, X) or (T, C, Z, Y, X)."""
     root = zarr.open_group(str(zarr_path), mode="r")
     ome = root.attrs["ome"]
     dataset = ome["multiscales"][0]["datasets"][0]

@@ -67,6 +67,26 @@ convert.convert_folder_to_zarr(
 )
 ```
 
+### Volumetric (z-stack) data
+
+Set `volumetric=True` to write `TCZYX` stores. By default each TIFF is expected to
+hold all planes of one time point (z-planes and possibly channels, as saved by
+Squid). Planes are assigned to C and Z from the OME `SizeC`/`SizeZ`/`DimensionOrder`
+metadata (or explicit TIFF axes); for plain TIFFs set `size_c`, `size_z` and
+`dimension_order` in `metadata_overrides` (otherwise all planes are taken as Z).
+
+```python
+convert.convert_folder_to_zarr(
+    "path/to/tiffs",
+    "path/to/output",
+    volumetric=True,
+    metadata_overrides={"physical_size_z": 1.5},  # z step (µm), if missing from OME
+)
+```
+
+If z-planes are stored as separate files, name the z field with `z_key` (this
+implies `volumetric=True`), e.g. `pattern="t{t}_ch{c}_z{z}"`, `channel_key="c"`, `z_key="z"`.
+
 Set `recursive=True` to search subfolders (the pattern is then matched against
 the path relative to the input folder) and `skip_unmatched=True` to ignore files
 that don't match.
@@ -86,9 +106,9 @@ convert.write_tiffs_to_zarr(
 ```python
 from tiffseries2zarr import reader
 
-reader.read_dimension("out.zarr")                 # (T, C, Y, X)
+reader.read_dimension("out.zarr")                 # (T, C, Y, X) or (T, C, Z, Y, X)
 img, meta = reader.read_timepoint("out.zarr", 0)  # CYX array + scale, channel names/colors
-plane = reader.read_single_plane("out.zarr", t=0, c=1)  # YX array
+plane = reader.read_single_plane("out.zarr", t=0, c=1)  # YX (or ZYX) array
 ```
 
 ### Synthetic test data
@@ -98,5 +118,6 @@ from tiffseries2zarr import synthetic
 
 synthetic.make_synthetic_tiffs("synthetic", n_timepoints=10, n_points=2, n_channels=3)
 synthetic.make_cells3d_tiffs("cells", n_timepoints=20, n_points=3)  # requires the demo group
+synthetic.make_cells3d_tiffs("cells3d", n_timepoints=5, n_points=2, volumetric=True)  # ZCYX volumes
 ```
 

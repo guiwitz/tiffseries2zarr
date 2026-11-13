@@ -11,7 +11,7 @@ import zarr
 import ome_zarr
 import ome_zarr.io
 import ome_zarr.writer
-from bioio_ome_tiff import Reader
+import ome_types
 
 
 # Squid default: TimeXXXX_PointYYYY.tiff -> one series per Point, ordered by Time
@@ -72,36 +72,53 @@ def extract_time_point(filename):
 DEFAULT_METADATA = {
     "physical_size_x": 1.0,
     "physical_size_y": 1.0,
+    "physical_size_z": 1.0,
     "physical_size_x_unit": "micrometer",
     "physical_size_y_unit": "micrometer",
+    "physical_size_z_unit": "micrometer",
     "time_increment": 1.0,
     "time_increment_unit": "second",
     "channels": [],
     "acquisition_date": None,
+    # Plane layout of volumetric files (used when volumetric=True)
+    "size_z": None,
+    "size_c": None,
+    "dimension_order": "XYCZT",
 }
 
 
 def parse_ome_metadata(path):
-    """Return physical sizes, units, time increment, and channel names from OME-TIFF.
+    """Return physical sizes, units, time increment, channel names and plane layout from OME-TIFF.
 
     Falls back to DEFAULT_METADATA for plain (non-OME) TIFFs.
     """
+    meta = dict(DEFAULT_METADATA)
     try:
-        image = Reader(path).ome_metadata.images[0]
+        with tifffile.TiffFile(path) as tif:
+            xml = tif.ome_metadata
+        if xml is None:
+            raise ValueError("not an OME-TIFF")
+        image = ome_types.from_xml(xml).images[0]
     except Exception as e:
         warnings.warn(f"No OME metadata read from {path} ({e}); using defaults.")
-        return dict(DEFAULT_METADATA)
+        return meta
     px = image.pixels
-    return {
+    meta.update({
         "physical_size_x": px.physical_size_x or 1.0,
         "physical_size_y": px.physical_size_y or 1.0,
+        "physical_size_z": px.physical_size_z or 1.0,
         "physical_size_x_unit": px.physical_size_x_unit.name.lower(),
         "physical_size_y_unit": px.physical_size_y_unit.name.lower(),
+        "physical_size_z_unit": px.physical_size_z_unit.name.lower(),
         "time_increment": px.time_increment or 1.0,
         "time_increment_unit": px.time_increment_unit.name.lower(),
         "channels": [c.name for c in px.channels],
         "acquisition_date": image.acquisition_date,
-    }
+        "size_z": px.size_z,
+        "size_c": px.size_c,
+        "dimension_order": px.dimension_order.value,
+    })
+    return meta
 
 
 # Default channel colormap palette (hex, no leading #):
@@ -166,6 +183,7 @@ def group_files(
     pattern=DEFAULT_PATTERN,
     time_key=DEFAULT_TIME_KEY,
     channel_key=None,
+    z_key=None,
     root=None,
     skip_unmatched=False,
 ):
@@ -176,14 +194,16 @@ def group_files(
       pattern, frames are ordered by natural sort of the file path.
     - ``channel_key``: optional group whose values are separate channel files of
       the same frame; they are stacked along C in sorted order.
+    - ``z_key``: optional group whose values are separate z-plane files of the
+      same frame/channel; they are stacked along Z in sorted order.
     - All other named groups identify the series (e.g. position/well/FOV).
     - ``root``: if given, patterns are matched against paths relative to it,
       otherwise against file names.
 
     Returns ``{series_fields: (frames, channel_values)}`` where ``series_fields``
     is a tuple of ``(name, value)`` pairs, ``frames`` is a time-ordered list
-    whose entries are a path (or a list of per-channel paths if ``channel_key``),
-    and ``channel_values`` is the sorted list of channel values (or None).
+    whose entries are a path, a list of per-channel paths if ``channel_key``,
+    or a list (channels) of lists (z-planes) of paths if ``z_key``, and ``channel_values`` is the sorted list of channel values (or None).
     """
     regex = compile_pattern(pattern)
     series = defaultdict(lambda: defaultdict(dict))
@@ -198,43 +218,132 @@ def group_files(
         fields = {k: _to_value(v) for k, v in m.groupdict().items() if v is not None}
         t = fields.pop(time_key, None) if time_key else None
         c = fields.pop(channel_key, None) if channel_key else None
+        z = fields.pop(z_key, None) if z_key else None
         t_sort = t if t is not None else _natural_key(target)
         key = tuple(sorted(fields.items()))
-        if c in series[key][t_sort]:
+        if (c, z) in series[key][t_sort]:
             raise ValueError(
-                f"Files {series[key][t_sort][c]} and {f} map to the same series/time/channel; "
-                "add the distinguishing field to the pattern."
+                f"Files {series[key][t_sort][(c, z)]} and {f} map to the same "
+                "series/time/channel/z; add the distinguishing field to the pattern."
             )
-        series[key][t_sort][c] = f
+        series[key][t_sort][(c, z)] = f
 
     result = {}
     for key, frames_by_t in sorted(series.items()):
         ordered = [frames_by_t[t] for t in sorted(frames_by_t)]
-        if channel_key is None:
-            result[key] = ([fr[None] for fr in ordered], None)
-            continue
-        channel_values = sorted(ordered[0])
+        plane_keys = sorted(ordered[0], key=lambda cz: (_sort_key(cz[0]), _sort_key(cz[1])))
         for fr in ordered:
-            if sorted(fr) != channel_values:
+            if set(fr) != set(plane_keys):
                 raise ValueError(
-                    f"Series {dict(key)}: inconsistent channels {sorted(fr)} vs {channel_values}."
+                    f"Series {dict(key)}: inconsistent channels/z-planes "
+                    f"{sorted(fr, key=str)} vs {plane_keys}."
                 )
-        result[key] = ([[fr[c] for c in channel_values] for fr in ordered], channel_values)
+        channel_values = list(dict.fromkeys(c for c, _ in plane_keys))
+        z_values = list(dict.fromkeys(z for _, z in plane_keys))
+        if z_key is not None:
+            frames = [[[fr[(c, z)] for z in z_values] for c in channel_values] for fr in ordered]
+        elif channel_key is not None:
+            frames = [[fr[(c, None)] for c in channel_values] for fr in ordered]
+        else:
+            frames = [fr[(None, None)] for fr in ordered]
+        result[key] = (frames, channel_values if channel_key is not None else None)
     return result
 
 
-def _read_frame(entry):
-    """Read one time point as CYX from a path or a list of per-channel paths."""
-    paths = [entry] if isinstance(entry, (str, Path)) else entry
-    arrays = []
-    for p in paths:
-        a = tifffile.imread(p)
-        if a.ndim == 2:
+def _sort_key(v):
+    # None (absent key) sorts first; ints and strings sort among themselves
+    return (v is not None, isinstance(v, str), v if v is not None else 0)
+
+
+def _plane_layout(path, meta):
+    """
+    Describe how the planes of a volumetric TIFF map to C and Z.
+
+    Returns ``(axes, sizes)``: the image is reshaped to ``(*sizes, Y, X)`` with
+    leading axes ``axes`` (a string over "TCZ"), then rearranged to CZYX.
+    Uses tifffile's axes when they are explicit, otherwise the OME (or
+    overridden) ``size_c``/``size_z``/``dimension_order``.
+    """
+    with tifffile.TiffFile(path) as tif:
+        series = tif.series[0]
+        shape, axes = series.shape, series.axes
+    if axes.endswith("S") and shape[-1] in (3, 4):
+        raise ValueError(f"{path}: RGB(A) samples are not supported in volumetric mode.")
+    lead_axes, lead_shape = axes[:-2], shape[:-2]
+    if set(lead_axes) <= set("TCZ") and meta.get("size_z") is None and meta.get("size_c") is None:
+        return lead_axes, tuple(lead_shape)
+
+    n_planes = int(np.prod(lead_shape))
+    size_z, size_c = meta.get("size_z"), meta.get("size_c")
+    if size_c is None and size_z is None:
+        size_c, size_z = 1, n_planes
+    elif size_c is None:
+        size_c = n_planes // size_z
+    elif size_z is None:
+        size_z = n_planes // size_c
+    if size_c * size_z != n_planes:
+        raise ValueError(
+            f"{path}: {n_planes} planes cannot be split into size_c={size_c} x size_z={size_z}; "
+            "set 'size_c'/'size_z' in metadata_overrides."
+        )
+    # OME DimensionOrder lists the fastest-varying axis first (after XY)
+    order = meta.get("dimension_order") or "XYCZT"
+    sizes = {"C": size_c, "Z": size_z, "T": 1}
+    slow_to_fast = order[2:][::-1]
+    return slow_to_fast, tuple(sizes[a] for a in slow_to_fast)
+
+
+def _read_volume(path, layout):
+    """Read a (multi-plane) TIFF as CZYX according to ``layout`` (see _plane_layout)."""
+    axes, sizes = layout
+    a = tifffile.imread(path)
+    if int(np.prod(a.shape[:-2])) != int(np.prod(sizes)):
+        raise ValueError(f"{path}: shape {a.shape} does not match plane layout {dict(zip(axes, sizes))}")
+    a = a.reshape(*sizes, *a.shape[-2:])
+    for ax in "TCZ":
+        if ax not in axes:
             a = a[np.newaxis]
-        if a.ndim != 3:
-            raise ValueError(f"{p}: expected YX or CYX image, got shape {a.shape}")
-        arrays.append(a)
-    return arrays[0] if len(arrays) == 1 else np.concatenate(arrays, axis=0)
+            axes = ax + axes
+    if a.shape[axes.index("T")] != 1:
+        raise ValueError(f"{path}: multiple time points in one file are not supported.")
+    a = np.transpose(a, [axes.index(ax) for ax in "TCZ"] + [3, 4])
+    return a[0]
+
+
+def _read_frame(entry, layout=None):
+    """
+    Read one time point from a path, a list of per-channel paths, or (if
+    volumetric) a list of per-channel lists of per-z paths.
+
+    Returns CYX if ``layout`` is None, otherwise CZYX.
+    """
+    if layout is None:
+        paths = [entry] if isinstance(entry, (str, Path)) else entry
+        arrays = []
+        for p in paths:
+            a = tifffile.imread(p)
+            if a.ndim == 2:
+                a = a[np.newaxis]
+            if a.ndim != 3:
+                raise ValueError(f"{p}: expected YX or CYX image, got shape {a.shape}")
+            arrays.append(a)
+        return arrays[0] if len(arrays) == 1 else np.concatenate(arrays, axis=0)
+
+    if isinstance(entry, (str, Path)):
+        return _read_volume(entry, layout)
+    if isinstance(entry[0], (str, Path)):
+        return np.concatenate([_read_volume(p, layout) for p in entry], axis=0)
+    channels = []
+    for z_paths in entry:
+        planes = [_read_volume(p, layout) for p in z_paths]  # each CZYX
+        channels.append(np.concatenate(planes, axis=1))
+    return np.concatenate(channels, axis=0)
+
+
+def _first_path(entry):
+    while not isinstance(entry, (str, Path)):
+        entry = entry[0]
+    return entry
 
 
 def _series_name(fields, output_prefix, output_name):
@@ -254,6 +363,8 @@ def convert_folder_to_zarr(
     pattern=DEFAULT_PATTERN,
     time_key=DEFAULT_TIME_KEY,
     channel_key=None,
+    z_key=None,
+    volumetric=False,
     glob="*.tif*",
     recursive=False,
     skip_unmatched=False,
@@ -266,6 +377,11 @@ def convert_folder_to_zarr(
     See ``compile_pattern`` / ``group_files`` for ``pattern``, ``time_key`` and
     ``channel_key``. ``pattern=None`` treats all matched files as one series
     ordered by natural file-name sort.
+
+    ``volumetric=True`` writes TCZYX stores; by default each file holds all
+    z-planes (and possibly channels) of a time point, see
+    ``write_tiffs_to_zarr``. Use ``z_key`` (implies ``volumetric``) when
+    z-planes are stored as separate files instead.
 
     Output stores are named ``{output_prefix}_{field}{value}...zarr`` unless
     ``output_name`` is given as a format string using the series fields and
@@ -280,6 +396,7 @@ def convert_folder_to_zarr(
         pattern=pattern if pattern is not None else "",
         time_key=time_key if pattern is not None else None,
         channel_key=channel_key,
+        z_key=z_key,
         root=input_dir,
         skip_unmatched=skip_unmatched,
     )
@@ -296,6 +413,7 @@ def convert_folder_to_zarr(
             compression_level=compression_level,
             channel_names=[str(c) for c in channel_values] if channel_values else None,
             metadata_overrides=metadata_overrides,
+            volumetric=volumetric or z_key is not None,
         )
 
 
@@ -307,6 +425,7 @@ def write_tiffs_to_zarr(
     compression_level=None,
     channel_names=None,
     metadata_overrides=None,
+    volumetric=False,
 ):
     """
     Write a list of sorted TIFF files to an OME-Zarr store, using OME metadata
@@ -317,7 +436,10 @@ def write_tiffs_to_zarr(
 
     Parameters:
     - sorted_files: Time-ordered list; each entry is a TIFF path (YX or CYX)
-      or a list of paths stacked along C to form one time point.
+      or a list of paths stacked along C to form one time point. If
+      ``volumetric``, each path may hold several planes (channels and/or
+      z-planes), and an entry may also be a list (channels) of lists
+      (z-planes) of paths.
     - output_path: Path to the output Zarr store.
     - shard_size_gb: Approximate maximum shard size in GB (1e9 bytes). Shards
       group consecutive time points; each time point (one tiff) is one chunk.
@@ -328,17 +450,29 @@ def write_tiffs_to_zarr(
     - channel_names: Overrides channel names from metadata.
     - metadata_overrides: Dict overriding keys of the parsed metadata
       (see DEFAULT_METADATA), e.g. pixel size for non-OME TIFFs.
+    - volumetric: Write a TCZYX store. The planes of each file are assigned
+      to C and Z from the TIFF axes if explicit, otherwise from the OME
+      ``SizeC``/``SizeZ``/``DimensionOrder`` (overridable with the
+      ``size_c``/``size_z``/``dimension_order`` keys of
+      ``metadata_overrides``). Without such metadata, all planes are Z.
     """
     compressors = _make_compressors(compression, compression_level)
+    first = _first_path(sorted_files[0])
+    ome_meta = parse_ome_metadata(first)
+    ome_meta.update(metadata_overrides or {})
+    layout = None
+    if volumetric:
+        if not isinstance(sorted_files[0], (str, Path)):
+            # Each file holds one channel (and one z-plane if nested); its planes are Z
+            ome_meta["size_c"] = 1
+            ome_meta["size_z"] = None
+        layout = _plane_layout(first, ome_meta)
+
     # Inspect first frame to get per-time-point shape and dtype
-    sample = _read_frame(sorted_files[0])
+    sample = _read_frame(sorted_files[0], layout)
     tiff_shape = sample.shape
     tiff_dtype = sample.dtype
     n_tiffs = len(sorted_files)
-
-    first = sorted_files[0] if isinstance(sorted_files[0], (str, Path)) else sorted_files[0][0]
-    ome_meta = parse_ome_metadata(first)
-    ome_meta.update(metadata_overrides or {})
     if channel_names is not None:
         ome_meta["channels"] = list(channel_names)
     if len(ome_meta["channels"]) != tiff_shape[0]:
@@ -359,6 +493,8 @@ def write_tiffs_to_zarr(
     print(f"chunk shape: {chunk_shape}  ({chunk_bytes / 1e6:.2f} MB)")
     print(f"shard shape: {shard_shape}  ({shard_bytes / 1e9:.3f} GB, {n_shards} shards)")
     print(f"physical size: {ome_meta['physical_size_x']} {ome_meta['physical_size_x_unit']}/px")
+    if volumetric:
+        print(f"z step       : {ome_meta['physical_size_z']} {ome_meta['physical_size_z_unit']}")
     print(f"channels     : {ome_meta['channels']}")
     print(f"compression  : {compression} (level={compression_level})")
 
@@ -370,11 +506,11 @@ def write_tiffs_to_zarr(
     # Lazily load each tiff as a single dask chunk along the time axis
     lazy_frames = [
         da.from_delayed(
-            delayed(_read_frame)(f), shape=tiff_shape, dtype=tiff_dtype
+            delayed(_read_frame)(f, layout), shape=tiff_shape, dtype=tiff_dtype
         )
         for f in sorted_files
     ]
-    dask_arr = da.stack(lazy_frames, axis=0)  # (T, C, Y, X), chunksize (1, C, Y, X)
+    dask_arr = da.stack(lazy_frames, axis=0)  # (T, C, [Z,] Y, X), one chunk per time point
 
     # Open the store via ome-zarr and write with the ome-zarr writer.
     # Single-scale (pyramid has exactly one level).
@@ -383,27 +519,36 @@ def write_tiffs_to_zarr(
     loc = ome_zarr.io.parse_url(ome_zarr_path, mode="w")
     root = zarr.group(store=loc.store)
 
+    axes = [
+        {"name": "t", "type": "time", "unit": ome_meta["time_increment_unit"]},
+        {"name": "c", "type": "channel"},
+        {"name": "y", "type": "space", "unit": ome_meta["physical_size_y_unit"]},
+        {"name": "x", "type": "space", "unit": ome_meta["physical_size_x_unit"]},
+    ]
+    # ome-zarr >= 0.21 derives the axis list from scale keys, so every axis must be present
+    scale = {
+        "t": ome_meta["time_increment"],
+        "c": 1.0,
+        "y": ome_meta["physical_size_y"],
+        "x": ome_meta["physical_size_x"],
+    }
+    axes_units = {
+        "t": ome_meta["time_increment_unit"],
+        "y": ome_meta["physical_size_y_unit"],
+        "x": ome_meta["physical_size_x_unit"],
+    }
+    if volumetric:
+        axes.insert(2, {"name": "z", "type": "space", "unit": ome_meta["physical_size_z_unit"]})
+        scale = {"t": scale["t"], "c": 1.0, "z": ome_meta["physical_size_z"],
+                 "y": scale["y"], "x": scale["x"]}
+        axes_units["z"] = ome_meta["physical_size_z_unit"]
+
     ome_zarr.writer.write_multiscale(
         pyramid=[dask_arr],
         group=root,
-        axes=[
-            {"name": "t", "type": "time", "unit": ome_meta["time_increment_unit"]},
-            {"name": "c", "type": "channel"},
-            {"name": "y", "type": "space", "unit": ome_meta["physical_size_y_unit"]},
-            {"name": "x", "type": "space", "unit": ome_meta["physical_size_x_unit"]},
-        ],
-        # ome-zarr >= 0.21 derives the axis list from scale keys, so every axis must be present
-        scale={
-            "t": ome_meta["time_increment"],
-            "c": 1.0,
-            "y": ome_meta["physical_size_y"],
-            "x": ome_meta["physical_size_x"],
-        },
-        axes_units={
-            "t": ome_meta["time_increment_unit"],
-            "y": ome_meta["physical_size_y_unit"],
-            "x": ome_meta["physical_size_x_unit"],
-        },
+        axes=axes,
+        scale=scale,
+        axes_units=axes_units,
         storage_options={"chunks": chunk_shape, "shards": shard_shape, "compressors": compressors},
         name=ome_zarr_path.stem,
     )

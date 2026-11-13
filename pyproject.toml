@@ -35,7 +35,9 @@ dependencies = [
   "dask[array]",
   "zarr>=3",
   "ome-zarr>=0.12",
+  "bioio",
   "bioio-ome-tiff",
+  "ome-types",
 ]
 [project.optional-dependencies]
 demo = [
