@@ -25,8 +25,9 @@ sharding suited to time-lapse data.
 pip install git+https://github.com/guiwitz/tiffseries2zarr.git
 ```
 
-To run the demo notebook in `docs/`, install the `demo` dependency group from a
-local clone (`uv sync --group demo` or `pip install --group demo .`).
+To run the demo notebook in `docs/`, install the optional `demo` dependencies
+(`pip install "tiffseries2zarr[demo] @ git+https://github.com/guiwitz/tiffseries2zarr.git"`,
+or `pip install -e ".[demo]"` / `uv sync --extra demo` from a local clone).
 
 ## Usage
 
@@ -117,7 +118,7 @@ plane = reader.read_single_plane("out.zarr", t=0, c=1)  # YX (or ZYX) array
 from tiffseries2zarr import synthetic
 
 synthetic.make_synthetic_tiffs("synthetic", n_timepoints=10, n_points=2, n_channels=3)
-synthetic.make_cells3d_tiffs("cells", n_timepoints=20, n_points=3)  # requires the demo group
+synthetic.make_cells3d_tiffs("cells", n_timepoints=20, n_points=3)  # requires the demo extra
 synthetic.make_cells3d_tiffs("cells3d", n_timepoints=5, n_points=2, volumetric=True)  # ZCYX volumes
 ```
 
