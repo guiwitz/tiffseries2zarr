@@ -45,25 +45,19 @@ demo = [
     "pooch",
     "matplotlib",
 ]
+test = [
+  "pytest >=9",
+  "pytest-cov >=7",
+]
+docs = [
+    "zensical>=0.0.20",
+]
 
 [project.urls]
 Homepage = "https://github.com/guiwitz/tiffseries2zarr"
 "Bug Tracker" = "https://github.com/guiwitz/tiffseries2zarr/issues"
 Discussions = "https://github.com/guiwitz/tiffseries2zarr/discussions"
 Changelog = "https://github.com/guiwitz/tiffseries2zarr/releases"
-
-
-[dependency-groups]
-test = [
-  "pytest >=9",
-  "pytest-cov >=7",
-]
-dev = [
-  { include-group = "test" },
-]
-docs = [
-    "zensical>=0.0.20",
-]
 
 
 [tool.setuptools_scm]
