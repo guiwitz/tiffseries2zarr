@@ -34,6 +34,8 @@ def test_volumetric_single_file_ome_layout(tmp_path) -> None:
         )
     arr = zarr.open_group(out / "Point0.zarr", mode="r")["s0"]
     assert arr.shape == (2, 2, 3, 4, 6)
+    assert arr.chunks == (1, 1, 1, 4, 6)
+    assert arr.shards == (2, 2, 3, 4, 6)
     for t in range(2):
         for (c, z), p in planes.items():
             assert np.array_equal(arr[t, c, z], p + 100 * t)
@@ -84,6 +86,7 @@ def test_volumetric_separate_z_and_channel_files(tmp_path) -> None:
         root = zarr.open_group(out / f"vol{p}.zarr", mode="r")
         arr = root["s0"]
         assert arr.shape == (n_t, 2, n_z, 4, 6)
+        assert arr.chunks == (1, 1, 1, 4, 6)
         assert [c["label"] for c in root.attrs["ome"]["omero"]["channels"]] == sorted_channels
         scale = root.attrs["ome"]["multiscales"][0]["datasets"][0]["coordinateTransformations"][0]["scale"]
         assert scale[2] == 2.0

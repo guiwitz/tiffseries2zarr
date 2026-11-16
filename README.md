@@ -5,14 +5,14 @@
 [![Python Version](https://img.shields.io/pypi/pyversions/tiffseries2zarr.svg?color=green)](https://python.org)
 [![tests](https://github.com/guiwitz/tiffseries2zarr/workflows/tests/badge.svg)](https://github.com/guiwitz/tiffseries2zarr/actions)
 
-Convert folders of TIFF files (one file per time point, position, channel, …) into
+Convert folders of TIFF files time series into
 [OME-Zarr](https://ngff.openmicroscopy.org/) (zarr v3) stores with chunking and
 sharding suited to time-lapse data.
 
 - Files are grouped into series (e.g. one per position/FOV) from their file names
   using a regex or a simple template such as `"Time{t}_Point{p}"`.
-- Each series is written as a `TCYX` OME-Zarr: one TIFF = one chunk, consecutive
-  time points are grouped into shards of a configurable size.
+- Each series is written as a `TCYX` (or `TCZYX`) OME-Zarr: one YX plane = one
+  chunk, consecutive time points are grouped into shards of a configurable size.
 - Physical pixel size, time increment and channel names are taken from the
   OME-TIFF metadata of the first file (with fallbacks/overrides for plain TIFFs).
 - Channel colors and contrast windows are written to the `omero` block, so the

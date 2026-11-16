@@ -141,13 +141,13 @@ def _dtype_window(dtype):
     return 0.0, 1.0
 
 
-def _timepoints_per_shard(chunk_bytes, n_timepoints, shard_size_gb):
+def _timepoints_per_shard(frame_bytes, n_timepoints, shard_size_gb):
     """Number of time points per shard so that a shard is at most ~shard_size_gb."""
     if shard_size_gb is None:
         return n_timepoints
     if shard_size_gb <= 0:
         raise ValueError(f"shard_size_gb must be positive, got {shard_size_gb}")
-    n = int(shard_size_gb * 1e9 // chunk_bytes)
+    n = int(shard_size_gb * 1e9 // frame_bytes)
     return min(max(n, 1), n_timepoints)
 
 COMPRESSIONS = ("auto", "none", "zstd", "gzip", "blosc-zstd", "blosc-lz4", "blosc-lz4hc", "blosc-zlib")
@@ -442,7 +442,7 @@ def write_tiffs_to_zarr(
       (z-planes) of paths.
     - output_path: Path to the output Zarr store.
     - shard_size_gb: Approximate maximum shard size in GB (1e9 bytes). Shards
-      group consecutive time points; each time point (one tiff) is one chunk.
+      group consecutive time points; each chunk is a single YX plane.
       None puts all time points in a single shard.
     - compression: One of COMPRESSIONS. "auto" uses zarr's default (zstd),
       "none" stores raw bytes.
@@ -478,14 +478,15 @@ def write_tiffs_to_zarr(
     if len(ome_meta["channels"]) != tiff_shape[0]:
         ome_meta["channels"] = [f"Channel {c}" for c in range(tiff_shape[0])]
 
-    # One tiff per chunk; shards group consecutive time points
+    # One YX plane per chunk; shards group consecutive whole time points
     full_shape = (n_tiffs, *tiff_shape)
-    chunk_shape = (1, *tiff_shape)
+    chunk_shape = (1,) * (len(full_shape) - 2) + tiff_shape[-2:]
     chunk_bytes = int(np.prod(chunk_shape)) * tiff_dtype.itemsize
+    frame_bytes = int(np.prod(tiff_shape)) * tiff_dtype.itemsize
 
-    t_per_shard = _timepoints_per_shard(chunk_bytes, n_tiffs, shard_size_gb)
+    t_per_shard = _timepoints_per_shard(frame_bytes, n_tiffs, shard_size_gb)
     shard_shape = (t_per_shard, *tiff_shape)
-    shard_bytes = t_per_shard * chunk_bytes
+    shard_bytes = t_per_shard * frame_bytes
     n_shards = -(-n_tiffs // t_per_shard)
 
     print(f"tiff shape: {tiff_shape}, dtype: {tiff_dtype}, n_tiffs: {n_tiffs}")
