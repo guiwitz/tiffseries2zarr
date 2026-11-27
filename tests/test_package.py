@@ -95,3 +95,37 @@ def test_volumetric_separate_z_and_channel_files(tmp_path) -> None:
                 c = channels.index(ch)
                 for z in range(n_z):
                     assert arr[t, ci, z, 0, 0] == 1000 * p + 100 * t + 10 * c + z
+
+
+def test_open_ome_zarr_and_insert_plane(tmp_path):
+    from tiffseries2zarr.writer import insert_plane, open_ome_zarr
+
+    path = tmp_path / "tyx.zarr"
+    arr = open_ome_zarr(path, shape=(1, 8, 4), dtype="uint16")
+    assert arr.chunks == (1, 8, 4)
+    assert arr.shards is None
+
+    insert_plane(path, np.full((8, 4), 7), 2)
+    insert_plane(path, np.full((8, 4), 3), 0)
+
+    arr = open_ome_zarr(path)
+    assert arr.shape == (3, 8, 4)
+    assert arr[:, 0, 0].tolist() == [3, 0, 7]
+
+
+def test_consolidate_to_shards(tmp_path):
+    from tiffseries2zarr.writer import consolidate_to_shards, insert_plane, open_ome_zarr
+
+    src = tmp_path / "planes.zarr"
+    open_ome_zarr(src, shape=(1, 8, 4), dtype="uint16", scale={"y": 0.5, "x": 0.5})
+    for t in range(5):
+        insert_plane(src, np.full((8, 4), t), t)
+
+    frame_gb = 8 * 4 * 2 / 1e9
+    out = consolidate_to_shards(src, tmp_path / "sharded.zarr", shard_size_gb=2 * frame_gb)
+    assert out.chunks == (1, 8, 4)
+    assert out.shards == (2, 8, 4)
+    assert out[:, 0, 0].tolist() == [0, 1, 2, 3, 4]
+    ome = zarr.open_group(str(tmp_path / "sharded.zarr")).attrs["ome"]
+    scale = ome["multiscales"][0]["datasets"][0]["coordinateTransformations"][0]["scale"]
+    assert scale == [1.0, 0.5, 0.5]
