@@ -6,7 +6,7 @@ project:
   authors: 
     - name: Guillaume Witz
   toc:
-    - file: docs/index
+    - file: docs/demo_synthetic
 site:
   template: book-theme
   options:
