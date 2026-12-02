@@ -44,6 +44,11 @@ demo = [
     "pooch",
     "matplotlib",
 ]
+benchmark = [
+    "psutil",
+    "pandas",
+    "matplotlib",
+]
 test = [
   "pytest >=9",
   "pytest-cov >=7",
