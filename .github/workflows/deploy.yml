@@ -37,8 +37,8 @@ jobs:
         with:
           node-version: 18.x
   
-      - name: Install image conversion tools
-        run: sudo apt-get install -y imagemagick webp
+      #- name: Install image conversion tools
+      #  run: sudo apt-get install -y imagemagick webp
 
       - name: Install Jupyter Book (via myst)
         run: npm install -g jupyter-book
