@@ -149,6 +149,34 @@ def test_cli(tmp_path):
     assert scale[-2:] == [0.5, 0.5]
 
 
+def test_convert_folder_group_by_time(tmp_path):
+    src = tmp_path / "tiffs"
+    src.mkdir()
+    for t in range(2):
+        for p in range(3):
+            tifffile.imwrite(src / f"Time{t:04d}_Point{p:04d}.tiff", np.full((4, 6), 10 * t + p, dtype=np.uint16))
+    out = tmp_path / "out"
+    with pytest.warns(UserWarning, match="No OME metadata"):
+        convert.convert_folder_to_zarr(src, out, output_prefix="exp", group_by="time",
+                                       shard_size_gb=2 * 4 * 6 * 2 / 1e9)
+
+    assert sorted(p.name for p in out.iterdir()) == ["exp_Time0.zarr", "exp_Time1.zarr"]
+    root = zarr.open_group(str(out / "exp_Time1.zarr"), mode="r")
+    arr = root["s0"]
+    assert arr.shape == (3, 1, 4, 6)
+    assert arr.shards == (2, 1, 4, 6)
+    assert arr[:, 0, 0, 0].tolist() == [10, 11, 12]
+    assert root.attrs["ome"]["multiscales"][0]["axes"][0] == {"name": "p"}
+    assert root.attrs["positions"] == [{"Point": 0}, {"Point": 1}, {"Point": 2}]
+
+
+def test_convert_folder_group_by_time_mismatched_series(tmp_path):
+    for name in ["Time0000_Point0000", "Time0001_Point0000", "Time0000_Point0001"]:
+        tifffile.imwrite(tmp_path / f"{name}.tiff", np.zeros((4, 6), dtype=np.uint16))
+    with pytest.raises(ValueError, match="different time points"):
+        convert.convert_folder_to_zarr(tmp_path, tmp_path / "out", group_by="time")
+
+
 def test_cli_consolidate(tmp_path):
     from tiffseries2zarr import cli
     from tiffseries2zarr.writer import insert_plane, open_ome_zarr

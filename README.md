@@ -92,6 +92,21 @@ Set `recursive=True` to search subfolders (the pattern is then matched against
 the path relative to the input folder) and `skip_unmatched=True` to ignore files
 that don't match.
 
+### One store per time point
+
+By default each series (position) becomes one store with a time axis. With
+`group_by="time"` (`--group-by time` on the command line) one store is written
+per time point instead, with all positions along a first `p` axis (`PCYX` or
+`PCZYX`). Chunks are still single YX planes and shards group consecutive
+positions. All series must have the same time points and channels; the series
+fields of each position are stored in the `positions` attribute.
+
+```python
+convert.convert_folder_to_zarr("path/to/tiffs", "path/to/output",
+                               output_prefix="experiment", group_by="time")
+# -> path/to/output/experiment_Time0.zarr, experiment_Time1.zarr, ...
+```
+
 ### Command line
 
 The `t2z` command (or `python -m tiffseries2zarr`) exposes the conversion

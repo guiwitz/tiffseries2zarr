@@ -17,6 +17,8 @@ import ome_types
 # Squid default: TimeXXXX_PointYYYY.tiff -> one series per Point, ordered by Time
 DEFAULT_PATTERN = r"Time(?P<Time>\d+)_Point(?P<Point>\d+)"
 DEFAULT_TIME_KEY = "Time"
+# "series": one store per series (position), "time": one store per time point
+GROUP_BY = ("series", "time")
 
 _TEMPLATE_FIELD = re.compile(r"\{([A-Za-z_]\w*)(?::(d|s))?\}")
 
@@ -370,9 +372,17 @@ def convert_folder_to_zarr(
     skip_unmatched=False,
     output_name=None,
     metadata_overrides=None,
+    group_by="series",
 ):
     """
     Convert every series of TIFFs in ``input_dir`` into one OME-Zarr each.
+
+    With ``group_by="time"``, one OME-Zarr is written per time point instead,
+    holding all series (positions) of that time point along a first ``p``
+    axis (PCYX or PCZYX); shards then group consecutive positions. All series
+    must have the same time points and channels. Stores are named after the
+    time field, e.g. ``{output_prefix}_Time0.zarr``, and the series fields of
+    each position are stored in the ``positions`` attribute.
 
     See ``compile_pattern`` / ``group_files`` for ``pattern``, ``time_key`` and
     ``channel_key``. ``pattern=None`` treats all matched files as one series
@@ -385,8 +395,13 @@ def convert_folder_to_zarr(
 
     Output stores are named ``{output_prefix}_{field}{value}...zarr`` unless
     ``output_name`` is given as a format string using the series fields and
-    ``prefix``, e.g. ``"{prefix}_pos{Point:03d}"``.
+    ``prefix``, e.g. ``"{prefix}_pos{Point:03d}"`` (with ``group_by="time"``,
+    using the time field, e.g. ``"{prefix}_t{Time:04d}"``).
     """
+    if group_by not in GROUP_BY:
+        raise ValueError(f"group_by must be one of {GROUP_BY}, got {group_by!r}")
+    if group_by == "time" and (pattern is None or not time_key):
+        raise ValueError("group_by='time' requires a pattern with a time field (time_key).")
     input_dir = Path(input_dir)
     tiff_files = get_folder_tiff_files(input_dir, glob=glob, recursive=recursive)
     if not tiff_files:
@@ -402,18 +417,58 @@ def convert_folder_to_zarr(
     )
 
     Path(output_dir).mkdir(parents=True, exist_ok=True)
+    write_kwargs = dict(
+        shard_size_gb=shard_size_gb,
+        compression=compression,
+        compression_level=compression_level,
+        metadata_overrides=metadata_overrides,
+        volumetric=volumetric or z_key is not None,
+    )
+
+    if group_by == "time":
+        _write_time_groups(groups, input_dir, output_dir, output_prefix, output_name,
+                           compile_pattern(pattern), time_key, write_kwargs)
+        return
 
     for key, (frames, channel_values) in groups.items():
         name = _series_name(dict(key), output_prefix, output_name)
         write_tiffs_to_zarr(
             frames,
             output_path=Path(output_dir) / f"{name}.zarr",
-            shard_size_gb=shard_size_gb,
-            compression=compression,
-            compression_level=compression_level,
             channel_names=[str(c) for c in channel_values] if channel_values else None,
-            metadata_overrides=metadata_overrides,
-            volumetric=volumetric or z_key is not None,
+            **write_kwargs,
+        )
+
+
+def _write_time_groups(groups, input_dir, output_dir, output_prefix, output_name, regex, time_key, write_kwargs):
+    """Write one store per time point with the series of ``groups`` along a position axis."""
+    if time_key not in regex.groupindex:
+        raise ValueError(f"time_key {time_key!r} is not a field of pattern {regex.pattern!r}.")
+
+    def time_values(frames):
+        return [
+            _to_value(regex.search(Path(_first_path(f)).relative_to(input_dir).as_posix()).group(time_key))
+            for f in frames
+        ]
+
+    keys = list(groups)
+    times = time_values(groups[keys[0]][0])
+    channel_values = groups[keys[0]][1]
+    for key in keys[1:]:
+        if time_values(groups[key][0]) != times or groups[key][1] != channel_values:
+            raise ValueError(
+                f"Series {dict(key)} and {dict(keys[0])} have different time points or "
+                "channels; group_by='time' requires identical ones."
+            )
+
+    for i, t in enumerate(times):
+        name = _series_name({time_key: t}, output_prefix, output_name)
+        write_tiffs_to_zarr(
+            [groups[key][0][i] for key in keys],
+            output_path=Path(output_dir) / f"{name}.zarr",
+            channel_names=[str(c) for c in channel_values] if channel_values else None,
+            positions=[dict(key) for key in keys],
+            **write_kwargs,
         )
 
 
@@ -426,6 +481,7 @@ def write_tiffs_to_zarr(
     channel_names=None,
     metadata_overrides=None,
     volumetric=False,
+    positions=None,
 ):
     """
     Write a list of sorted TIFF files to an OME-Zarr store, using OME metadata
@@ -455,6 +511,11 @@ def write_tiffs_to_zarr(
       ``SizeC``/``SizeZ``/``DimensionOrder`` (overridable with the
       ``size_c``/``size_z``/``dimension_order`` keys of
       ``metadata_overrides``). Without such metadata, all planes are Z.
+    - positions: If given, ``sorted_files`` holds one entry per position (all
+      of the same time point) instead of one per time point. The first axis
+      is then ``p`` (positions) instead of ``t``, shards group consecutive
+      positions, and ``positions`` (a list of JSON-serializable labels, e.g.
+      dicts of the series fields) is stored in the ``positions`` attribute.
     """
     compressors = _make_compressors(compression, compression_level)
     first = _first_path(sorted_files[0])
@@ -520,15 +581,17 @@ def write_tiffs_to_zarr(
     loc = ome_zarr.io.parse_url(ome_zarr_path, mode="w")
     root = zarr.group(store=loc.store)
 
+    first_axis = "t" if positions is None else "p"
     axes = [
-        {"name": "t", "type": "time", "unit": ome_meta["time_increment_unit"]},
+        {"name": "t", "type": "time", "unit": ome_meta["time_increment_unit"]}
+        if positions is None else {"name": "p"},
         {"name": "c", "type": "channel"},
         {"name": "y", "type": "space", "unit": ome_meta["physical_size_y_unit"]},
         {"name": "x", "type": "space", "unit": ome_meta["physical_size_x_unit"]},
     ]
     # ome-zarr >= 0.21 derives the axis list from scale keys, so every axis must be present
     scale = {
-        "t": ome_meta["time_increment"],
+        first_axis: ome_meta["time_increment"] if positions is None else 1.0,
         "c": 1.0,
         "y": ome_meta["physical_size_y"],
         "x": ome_meta["physical_size_x"],
@@ -538,9 +601,11 @@ def write_tiffs_to_zarr(
         "y": ome_meta["physical_size_y_unit"],
         "x": ome_meta["physical_size_x_unit"],
     }
+    if positions is not None:
+        del axes_units["t"]
     if volumetric:
         axes.insert(2, {"name": "z", "type": "space", "unit": ome_meta["physical_size_z_unit"]})
-        scale = {"t": scale["t"], "c": 1.0, "z": ome_meta["physical_size_z"],
+        scale = {first_axis: scale[first_axis], "c": 1.0, "z": ome_meta["physical_size_z"],
                  "y": scale["y"], "x": scale["x"]}
         axes_units["z"] = ome_meta["physical_size_z_unit"]
 
@@ -575,5 +640,7 @@ def write_tiffs_to_zarr(
     ome_attrs = dict(root.attrs["ome"])
     ome_attrs["omero"] = {"channels": omero_channels}
     root.attrs["ome"] = ome_attrs
+    if positions is not None:
+        root.attrs["positions"] = list(positions)
     if ome_meta["acquisition_date"] is not None:
         root.attrs["acquisition_date"] = ome_meta["acquisition_date"].isoformat()

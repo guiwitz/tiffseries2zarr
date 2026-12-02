@@ -3,7 +3,14 @@
 import argparse
 
 from . import __version__
-from .convert import COMPRESSIONS, DEFAULT_METADATA, DEFAULT_PATTERN, DEFAULT_TIME_KEY, convert_folder_to_zarr
+from .convert import (
+    COMPRESSIONS,
+    DEFAULT_METADATA,
+    DEFAULT_PATTERN,
+    DEFAULT_TIME_KEY,
+    GROUP_BY,
+    convert_folder_to_zarr,
+)
 from .writer import consolidate_to_shards
 
 
@@ -55,6 +62,13 @@ def _add_convert_folder(subparsers):
     p.add_argument("output_dir", help="Folder in which the .zarr stores are written.")
 
     out = p.add_argument_group("output")
+    out.add_argument(
+        "--group-by",
+        choices=GROUP_BY,
+        default="series",
+        help="'series': one store per series (position) with a time axis; "
+        "'time': one store per time point with all positions along a 'p' axis.",
+    )
     out.add_argument("--output-prefix", default="", help="Prefix of the output store names.")
     out.add_argument(
         "--output-name",
