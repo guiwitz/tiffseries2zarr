@@ -52,6 +52,9 @@ docs = [
     "zensical>=0.0.20",
 ]
 
+[project.scripts]
+t2z = "tiffseries2zarr.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/guiwitz/tiffseries2zarr"
 "Bug Tracker" = "https://github.com/guiwitz/tiffseries2zarr/issues"

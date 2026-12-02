@@ -129,3 +129,37 @@ def test_consolidate_to_shards(tmp_path):
     ome = zarr.open_group(str(tmp_path / "sharded.zarr")).attrs["ome"]
     scale = ome["multiscales"][0]["datasets"][0]["coordinateTransformations"][0]["scale"]
     assert scale == [1.0, 0.5, 0.5]
+
+
+def test_cli(tmp_path):
+    from tiffseries2zarr import cli
+
+    for t in range(3):
+        for p in range(2):
+            tifffile.imwrite(tmp_path / f"Time{t:04d}_Point{p:04d}.tiff", np.full((4, 6), t, dtype=np.uint16))
+    out = tmp_path / "out"
+    with pytest.warns(UserWarning, match="No OME metadata"):
+        cli.main(["convert-folder", str(tmp_path), str(out), "--output-prefix", "exp", "--compression", "zstd",
+                  "--meta", "physical_size_x=0.5", "--meta", "physical_size_y=0.5"])
+
+    root = zarr.open_group(str(out / "exp_Point1.zarr"), mode="r")
+    assert root["s0"].shape == (3, 1, 4, 6)
+    assert root["s0"][:, 0, 0, 0].tolist() == [0, 1, 2]
+    scale = root.attrs["ome"]["multiscales"][0]["datasets"][0]["coordinateTransformations"][0]["scale"]
+    assert scale[-2:] == [0.5, 0.5]
+
+
+def test_cli_consolidate(tmp_path):
+    from tiffseries2zarr import cli
+    from tiffseries2zarr.writer import insert_plane, open_ome_zarr
+
+    src = tmp_path / "planes.zarr"
+    open_ome_zarr(src, shape=(1, 8, 4), dtype="uint16")
+    for t in range(4):
+        insert_plane(src, np.full((8, 4), t), t)
+    out = tmp_path / "sharded.zarr"
+    cli.main(["consolidate", str(src), str(out), "--shard-size-gb", str(2 * 8 * 4 * 2 / 1e9)])
+
+    arr = zarr.open_group(str(out), mode="r")["s0"]
+    assert arr.shards == (2, 8, 4)
+    assert arr[:, 0, 0].tolist() == [0, 1, 2, 3]
