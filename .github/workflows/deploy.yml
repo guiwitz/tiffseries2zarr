@@ -35,7 +35,7 @@ jobs:
         uses: actions/configure-pages@v3
       - uses: actions/setup-node@v4
         with:
-          node-version: 18.x
+          node-version: 22.x
   
       #- name: Install image conversion tools
       #  run: sudo apt-get install -y imagemagick webp
