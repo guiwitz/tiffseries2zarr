@@ -1,8 +1,9 @@
 """Command-line interface ``t2z`` with one subcommand per conversion function."""
 
 import argparse
+import json
 
-from . import __version__
+from . import __version__, liveconvert
 from .convert import (
     COMPRESSIONS,
     DEFAULT_METADATA,
@@ -127,6 +128,114 @@ def _add_consolidate(subparsers):
     _add_storage_args(p.add_argument_group("output"))
 
 
+def _run_state_create(args):
+    state_path, overwrite = args.pop("state_path"), args.pop("overwrite")
+    if args["metadata_overrides"] is not None:
+        args["metadata_overrides"] = dict(args["metadata_overrides"])
+    liveconvert.init_state(state_path, args, overwrite=overwrite)
+    print(liveconvert.summarize_state(state_path))
+
+
+def _run_state_display(args):
+    if args["json"]:
+        print(json.dumps(liveconvert.load_state(args["state_path"]), indent=2))
+    else:
+        print(liveconvert.summarize_state(args["state_path"]))
+
+
+def _add_state(subparsers):
+    p = subparsers.add_parser(
+        "state",
+        help="Create or display the state JSON used by 'watch'.",
+        description="Manage the state JSON of a live conversion (see 'watch').",
+    )
+    state_sub = p.add_subparsers(dest="state_command", required=True, metavar="SUBCOMMAND")
+
+    c = state_sub.add_parser(
+        "create",
+        help="Create the state JSON (liveconvert.init_state).",
+        description="Create the state JSON holding the live-conversion configuration. "
+        "An existing JSON with the same configuration is kept as is.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    c.set_defaults(func=_run_state_create)
+    c.add_argument("state_path", help="State JSON to create.")
+    c.add_argument("input_dir", help="Watched folder of TIFF files.")
+    c.add_argument("output_dir", help="Folder in which the .zarr stores are written.")
+    c.add_argument("--overwrite", action="store_true", help="Replace an existing state JSON.")
+
+    defaults = liveconvert.DEFAULT_CONFIG
+    shards = c.add_argument_group("shards and storage").add_mutually_exclusive_group(required=True)
+    shards.add_argument("--timepoints-per-shard", type=int, help="Number of time points per shard.")
+    shards.add_argument("--shard-size-gb", type=float,
+                        help="Approximate shard size in GB, converted into time points per shard.")
+    out = c.add_argument_group("output")
+    out.add_argument("--compression", choices=COMPRESSIONS, default=defaults["compression"],
+                     help="Compression codec.")
+    out.add_argument("--compression-level", type=int, default=None, help="Codec level (codec default if omitted).")
+    out.add_argument("--output-prefix", default=defaults["output_prefix"], help="Prefix of the output store names.")
+    out.add_argument("--output-name", default=None,
+                     help="Format string for store names using series fields and 'prefix'.")
+
+    files = c.add_argument_group("file selection and grouping")
+    files.add_argument("--pattern", default=defaults["pattern"],
+                       help="Regex with named groups or template like 'Time{t}_Point{p}'.")
+    files.add_argument("--time-key", default=defaults["time_key"], help="Pattern field ordering frames in time.")
+    files.add_argument("--glob", default=defaults["glob"], help="Glob selecting the input files.")
+
+    img = c.add_argument_group("image layout and metadata")
+    img.add_argument("--volumetric", action="store_true", help="Write TCZYX stores.")
+    img.add_argument("--meta", dest="metadata_overrides", metavar="KEY=VALUE", type=_parse_meta,
+                     action="append", default=None,
+                     help="Override parsed metadata (repeatable), e.g. --meta physical_size_x=0.65.")
+
+    timing = c.add_argument_group("timing")
+    timing.add_argument("--settle-seconds", type=float, default=defaults["settle_seconds"],
+                        help="Skip files modified more recently than this (still being written).")
+    timing.add_argument("--finalize-after-s", type=float, default=None,
+                        help="Finalize a series once no new file appeared for this many seconds.")
+    timing.add_argument("--interval-s", type=float, default=None,
+                        help="Default interval between iterations of 'watch'.")
+
+    d = state_sub.add_parser(
+        "display",
+        help="Show the configuration and progress of a state JSON.",
+        description="Show the configuration, the series and the shards written so far.",
+    )
+    d.set_defaults(func=_run_state_display)
+    d.add_argument("state_path", help="State JSON to display.")
+    d.add_argument("--json", action="store_true", help="Print the raw JSON instead of a summary.")
+
+
+def _run_watch(args):
+    interval_s = args["interval_s"]
+    if interval_s is None:
+        interval_s = liveconvert.load_state(args["state_path"])["config"].get("interval_s")
+    if interval_s is None:
+        raise SystemExit("t2z watch: no --interval-s given and no 'interval_s' in the state config")
+    liveconvert.run_every(args["state_path"], interval_s, n_iterations=args["n_iterations"])
+
+
+def _add_watch(subparsers):
+    p = subparsers.add_parser(
+        "watch",
+        help="Append shards to OME-Zarr stores while TIFFs arrive.",
+        description="Run liveconvert.process_once every --interval-s seconds on a state JSON "
+        "created with liveconvert.init_state. Stops with Ctrl+C, after --n-iterations, or once "
+        "all series are finalized when 'finalize_after_s' is set in the state config.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    p.set_defaults(func=_run_watch)
+    p.add_argument("state_path", help="State JSON created with liveconvert.init_state.")
+    p.add_argument(
+        "--interval-s",
+        type=float,
+        default=None,
+        help="Seconds between iterations. Default: 'interval_s' of the state config.",
+    )
+    p.add_argument("--n-iterations", type=int, default=None, help="Stop after this many iterations.")
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="t2z",
@@ -136,12 +245,15 @@ def build_parser():
     subparsers = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
     _add_convert_folder(subparsers)
     _add_consolidate(subparsers)
+    _add_watch(subparsers)
+    _add_state(subparsers)
     return p
 
 
 def main(argv=None):
     args = vars(build_parser().parse_args(argv))
     del args["command"]
+    args.pop("state_command", None)
     args.pop("func")(args)
 
 

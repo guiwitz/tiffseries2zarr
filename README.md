@@ -129,6 +129,15 @@ From cron: `python -m tiffseries2zarr.liveconvert state.json`; add `--finalize`
 after the acquisition to write the remaining files as a last, partial shard,
 or set `"finalize_after_s"` in the config to finalize each series
 automatically once no new file has appeared for that many seconds.
+Without cron, `t2z watch state.json --interval-s 60` runs `run_every` (the
+interval defaults to `"interval_s"` of the config). The state JSON can also be
+created and inspected from the command line:
+
+```bash
+t2z state create state.json path/to/tiffs path/to/output \
+    --timepoints-per-shard 10 --finalize-after-s 300 --interval-s 60
+t2z state display state.json          # summary; --json prints the raw JSON
+```
 
 ### Command line
 

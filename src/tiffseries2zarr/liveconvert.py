@@ -83,6 +83,9 @@ def init_state(state_path, config, overwrite=False):
     config = {**DEFAULT_CONFIG, **config}
     if config["input_dir"] is None or config["output_dir"] is None:
         raise ValueError("input_dir and output_dir are required")
+    # Absolute paths so that later runs (e.g. cron) do not depend on the working directory
+    for key in ("input_dir", "output_dir"):
+        config[key] = str(Path(config[key]).resolve())
     # Same types as after a JSON round trip (e.g. Path -> str) for the comparison below
     config = json.loads(json.dumps(config, default=str))
     state_path = Path(state_path)
@@ -313,6 +316,30 @@ def process_once(state_path, finalize=False, verbose=True):
             print(f"[{name}] {len(pending)}/{tps} files waiting for the next shard")
     save_state(state, state_path)
     return n_written
+
+
+def summarize_state(state_path):
+    """Return a human-readable summary of the state JSON (config and progress per series)."""
+    state = load_state(state_path)
+    lines = [f"state: {state_path} (created {state['created']}, last update {state.get('last_update')})",
+             "config:"]
+    lines += [f"  {k}: {v}" for k, v in state["config"].items()]
+    if not state["series"]:
+        lines.append("series: none yet")
+    for name, s in state["series"].items():
+        status = "finalized" if s["finalized"] else "open"
+        lines += [
+            f"series {name} ({status}):",
+            f"  zarr: {s['zarr_path']}",
+            f"  frame shape: {s['frame_shape']} {s['dtype']}, shard shape: {s['shard_shape']}"
+            f" ({s['shard_bytes'] / 1e9:.3f} GB)",
+            f"  written: {s['n_shards_written']} shards, {s['n_timepoints_written']} time points,"
+            f" last time value: {s['last_time_value']}",
+        ]
+        for sh in s["shards"]:
+            lines.append(f"    shard {sh['index']}: t={sh['t_start']}..{sh['t_stop'] - 1}"
+                         f" ({len(sh['files'])} files, written {sh['written_at']})")
+    return "\n".join(lines)
 
 
 def all_finalized(state_path):

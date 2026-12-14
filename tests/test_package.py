@@ -258,3 +258,29 @@ def test_liveconvert_finalize_after_idle(tmp_path):
     assert liveconvert.all_finalized(state_path)
     s = liveconvert.load_state(state_path)["series"]["Point0"]
     assert [sh["time_values"] for sh in s["shards"]] == [[0, 1], [2]]
+
+
+def test_cli_watch(tmp_path, capsys):
+    from tiffseries2zarr import cli, liveconvert
+
+    inp, state_path = tmp_path / "in", tmp_path / "state.json"
+    inp.mkdir()
+    for t in range(3):
+        tifffile.imwrite(inp / f"Time{t:04d}_Point0000.tiff", np.full((4, 6), t, dtype=np.uint8))
+    cli.main(["state", "create", str(state_path), str(inp), str(tmp_path / "out"),
+              "--timepoints-per-shard", "2", "--settle-seconds", "0", "--finalize-after-s", "0",
+              "--interval-s", "0.01", "--meta", "physical_size_x=0.5"])
+    config = liveconvert.load_state(state_path)["config"]
+    assert config["timepoints_per_shard"] == 2 and config["shard_size_gb"] is None
+    assert config["metadata_overrides"] == {"physical_size_x": 0.5}
+    capsys.readouterr()
+    with pytest.warns(UserWarning, match="No OME metadata"):
+        # interval from the state config; stops by itself once everything is finalized
+        cli.main(["watch", str(state_path), "--n-iterations", "5"])
+    assert capsys.readouterr().out.count("--- iteration") == 1
+    assert liveconvert.all_finalized(state_path)
+    cli.main(["state", "display", str(state_path)])
+    out = capsys.readouterr().out
+    assert "series Point0 (finalized)" in out and "shard 1: t=2..2" in out
+    arr = zarr.open_group(str(tmp_path / "out" / "Point0.zarr"), mode="r")["s0"]
+    assert arr[:, 0, 0, 0].tolist() == [0, 1, 2]
