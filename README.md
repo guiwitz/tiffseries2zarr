@@ -107,6 +107,29 @@ convert.convert_folder_to_zarr("path/to/tiffs", "path/to/output",
 # -> path/to/output/experiment_Time0.zarr, experiment_Time1.zarr, ...
 ```
 
+### Live conversion during an acquisition
+
+`liveconvert` appends shards to one store per series while TIFFs are still
+arriving. A JSON state file holds the configuration, array layout, converted
+files and written shards, so each iteration only needs that file
+(see `docs/watch_folder.ipynb`):
+
+```python
+from tiffseries2zarr import liveconvert
+
+liveconvert.init_state("state.json", {
+    "input_dir": "path/to/tiffs", "output_dir": "path/to/output",
+    "timepoints_per_shard": 10,  # or "shard_size_gb": 1
+})
+liveconvert.process_once("state.json")  # writes every shard that has enough new files
+liveconvert.run_every("state.json", interval_s=60)  # or schedule process_once with cron
+```
+
+From cron: `python -m tiffseries2zarr.liveconvert state.json`; add `--finalize`
+after the acquisition to write the remaining files as a last, partial shard,
+or set `"finalize_after_s"` in the config to finalize each series
+automatically once no new file has appeared for that many seconds.
+
 ### Command line
 
 The `t2z` command (or `python -m tiffseries2zarr`) exposes the conversion
