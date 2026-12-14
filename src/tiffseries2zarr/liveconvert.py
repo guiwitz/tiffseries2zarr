@@ -47,6 +47,8 @@ DEFAULT_CONFIG = {
     "metadata_overrides": None,
     # files modified more recently than this are considered still being written
     "settle_seconds": 1.0,
+    # finalize a series once its newest file is older than this (None: only finalize explicitly)
+    "finalize_after_s": None,
     "interval_s": None,
 }
 
@@ -96,15 +98,17 @@ def init_state(state_path, config, overwrite=False):
 
 
 def _scan(cfg):
-    """Return {series_name: (fields, [(time_value, rel_path), ...])} for files ready to be read."""
+    """Return {series_name: (fields, [(time_value, rel_path), ...], newest_mtime)}.
+
+    The frames only include files ready to be read, but ``newest_mtime``
+    (modification time of the newest file of the series) includes files still
+    being written.
+    """
     input_dir = Path(cfg["input_dir"])
     cutoff = time.time() - cfg["settle_seconds"]
-    # Ignore files modified very recently: they may still be being written
-    files = [f for f in convert.get_folder_tiff_files(input_dir, glob=cfg["glob"])
-             if f.stat().st_mtime <= cutoff]
     regex = convert.compile_pattern(cfg["pattern"])
     series = {}
-    for f in files:
+    for f in convert.get_folder_tiff_files(input_dir, glob=cfg["glob"]):
         rel = f.relative_to(input_dir).as_posix()
         m = regex.search(rel)
         if m is None:
@@ -112,8 +116,13 @@ def _scan(cfg):
         fields = {k: convert._to_value(v) for k, v in m.groupdict().items() if v is not None}
         t = fields.pop(cfg["time_key"])
         name = convert._series_name(fields, cfg["output_prefix"], cfg["output_name"])
-        series.setdefault(name, (fields, []))[1].append((t, rel))
-    for _, frames in series.values():
+        fields_, frames, newest = series.get(name, (fields, [], 0.0))
+        mtime = f.stat().st_mtime
+        # Files modified very recently may still be being written
+        if mtime <= cutoff:
+            frames.append((t, rel))
+        series[name] = (fields_, frames, max(newest, mtime))
+    for _, frames, _ in series.values():
         frames.sort()
     return series
 
@@ -237,30 +246,45 @@ def process_once(state_path, finalize=False, verbose=True):
     """One cron-like iteration: read the JSON, write every shard that has enough files, update the JSON.
 
     With ``finalize=True`` the remaining files (less than a full shard) are
-    written as a last, partial shard and the series is closed.
+    written as a last, partial shard and the series is closed. This also
+    happens automatically for a series whose newest file is older than the
+    ``finalize_after_s`` config value.
     Returns the number of shards written.
     """
     state = load_state(state_path)
     cfg = state["config"]
+    finalize_after_s = cfg.get("finalize_after_s")
     Path(cfg["output_dir"]).mkdir(parents=True, exist_ok=True)
     n_written = 0
-    for name, (fields, frames) in _scan(cfg).items():
+    for name, (fields, frames, newest_mtime) in _scan(cfg).items():
+        if not frames:
+            continue
         if name not in state["series"]:
             state["series"][name] = _new_series(name, fields, Path(cfg["input_dir"]) / frames[0][1], cfg)
             save_state(state, state_path)
         s = state["series"][name]
-        if s["finalized"]:
-            continue
         done = set(s["converted_files"])
         pending = [fr for fr in frames if fr[1] not in done]
+        if s["finalized"]:
+            if pending and verbose:
+                print(f"[{name}] WARNING: series is finalized, ignoring {len(pending)} new files")
+            continue
         last = s["last_time_value"]
         late = [rel for t, rel in pending if last is not None and t <= last]
         if late:
             print(f"[{name}] WARNING: ignoring files older than the last converted time point: {late}")
             pending = [fr for fr in pending if fr[1] not in late]
 
+        idle_s = time.time() - newest_mtime
+        # The settle time must also have passed, otherwise the newest files are not in `frames` yet
+        idle = (finalize_after_s is not None
+                and idle_s >= max(finalize_after_s, cfg["settle_seconds"]))
+        if idle and verbose:
+            print(f"[{name}] no new file for {idle_s:.0f} s, finalizing")
+        finalize_series = finalize or idle
+
         tps = s["timepoints_per_shard"]
-        while len(pending) >= tps or (finalize and pending):
+        while len(pending) >= tps or (finalize_series and pending):
             batch, pending = pending[:tps], pending[tps:]
             _write_shard(s, batch, cfg)
             save_state(state, state_path)
@@ -269,7 +293,7 @@ def process_once(state_path, finalize=False, verbose=True):
                 sh = s["shards"][-1]
                 print(f"[{name}] shard {sh['index']}: t={sh['t_start']}..{sh['t_stop'] - 1} "
                       f"({len(batch)} files)")
-        if finalize:
+        if finalize_series:
             s["finalized"] = True
         elif verbose:
             print(f"[{name}] {len(pending)}/{tps} files waiting for the next shard")
@@ -277,8 +301,19 @@ def process_once(state_path, finalize=False, verbose=True):
     return n_written
 
 
+def all_finalized(state_path):
+    """True if at least one series exists and all series are finalized."""
+    series = load_state(state_path)["series"]
+    return bool(series) and all(s["finalized"] for s in series.values())
+
+
 def run_every(state_path, interval_s, n_iterations=None, stop_when=None):
-    """Call ``process_once`` every ``interval_s`` seconds, like a cron job would."""
+    """Call ``process_once`` every ``interval_s`` seconds, like a cron job would.
+
+    Stops after ``n_iterations``, when ``stop_when()`` returns True, or, if
+    ``finalize_after_s`` is set in the config, once all series are finalized.
+    """
+    auto_stop = load_state(state_path)["config"].get("finalize_after_s") is not None
     i = 0
     try:
         while n_iterations is None or i < n_iterations:
@@ -287,6 +322,9 @@ def run_every(state_path, interval_s, n_iterations=None, stop_when=None):
             process_once(state_path)
             i += 1
             if stop_when is not None and stop_when():
+                break
+            if auto_stop and all_finalized(state_path):
+                print("all series finalized")
                 break
             time.sleep(max(0.0, interval_s - (time.time() - start)))
     except KeyboardInterrupt:
