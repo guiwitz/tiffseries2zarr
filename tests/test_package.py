@@ -191,3 +191,41 @@ def test_cli_consolidate(tmp_path):
     arr = zarr.open_group(str(out), mode="r")["s0"]
     assert arr.shards == (2, 8, 4)
     assert arr[:, 0, 0].tolist() == [0, 1, 2, 3]
+
+
+def test_liveconvert_appends_shards(tmp_path):
+    from tiffseries2zarr import liveconvert
+
+    inp, state_path = tmp_path / "in", tmp_path / "state.json"
+    inp.mkdir()
+    images = {(t, p): np.full((4, 6), 10 * p + t, dtype=np.uint8) for t in range(5) for p in range(2)}
+
+    def acquire(times):
+        for t in times:
+            for p in range(2):
+                tifffile.imwrite(inp / f"Time{t:04d}_Point{p:04d}.tiff", images[(t, p)])
+
+    liveconvert.init_state(state_path, {
+        "input_dir": inp, "output_dir": tmp_path / "out",
+        "timepoints_per_shard": 2, "settle_seconds": 0,
+    })
+    with pytest.warns(UserWarning, match="No OME metadata"):
+        acquire([0])
+        assert liveconvert.process_once(state_path) == 0
+        acquire([1, 2])
+        assert liveconvert.process_once(state_path) == 2  # one shard per point
+        acquire([3, 4])
+        assert liveconvert.process_once(state_path) == 2
+    # last time point only gets written on finalize, via the cron entry point
+    liveconvert.main([str(state_path), "--finalize"])
+
+    state = liveconvert.load_state(state_path)
+    for p in range(2):
+        s = state["series"][f"Point{p}"]
+        assert s["finalized"] and s["n_timepoints_written"] == 5
+        assert [sh["time_values"] for sh in s["shards"]] == [[0, 1], [2, 3], [4]]
+        arr = zarr.open_group(s["zarr_path"], mode="r")["s0"]
+        assert arr.shape == (5, 1, 4, 6)
+        assert arr.shards == (2, 1, 4, 6)
+        for t in range(5):
+            assert np.array_equal(arr[t, 0], images[(t, p)])
