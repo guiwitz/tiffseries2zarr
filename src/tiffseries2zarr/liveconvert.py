@@ -47,7 +47,8 @@ DEFAULT_CONFIG = {
     "metadata_overrides": None,
     # files modified more recently than this are considered still being written
     "settle_seconds": 1.0,
-    # finalize a series once its newest file is older than this (None: only finalize explicitly)
+    # finalize a series once no new file has been seen for this many seconds
+    # (None: only finalize explicitly)
     "finalize_after_s": None,
     "interval_s": None,
 }
@@ -98,11 +99,10 @@ def init_state(state_path, config, overwrite=False):
 
 
 def _scan(cfg):
-    """Return {series_name: (fields, [(time_value, rel_path), ...], newest_mtime)}.
+    """Return {series_name: (fields, [(time_value, rel_path), ...], n_files)}.
 
-    The frames only include files ready to be read, but ``newest_mtime``
-    (modification time of the newest file of the series) includes files still
-    being written.
+    The frames only include files ready to be read, while ``n_files`` also
+    counts files still being written.
     """
     input_dir = Path(cfg["input_dir"])
     cutoff = time.time() - cfg["settle_seconds"]
@@ -116,12 +116,11 @@ def _scan(cfg):
         fields = {k: convert._to_value(v) for k, v in m.groupdict().items() if v is not None}
         t = fields.pop(cfg["time_key"])
         name = convert._series_name(fields, cfg["output_prefix"], cfg["output_name"])
-        fields_, frames, newest = series.get(name, (fields, [], 0.0))
-        mtime = f.stat().st_mtime
+        fields_, frames, n_files = series.get(name, (fields, [], 0))
         # Files modified very recently may still be being written
-        if mtime <= cutoff:
+        if f.stat().st_mtime <= cutoff:
             frames.append((t, rel))
-        series[name] = (fields_, frames, max(newest, mtime))
+        series[name] = (fields_, frames, n_files + 1)
     for _, frames, _ in series.values():
         frames.sort()
     return series
@@ -160,6 +159,10 @@ def _new_series(name, fields, first_file, cfg):
         "n_timepoints_written": 0,
         "last_time_value": None,
         "finalized": False,
+        # number of files seen at the last scan and when that number last changed
+        # (epoch seconds), used for finalize_after_s
+        "n_files_seen": 0,
+        "last_new_file_seen_at": None,
         "converted_files": [],
         "shards": [],
     }
@@ -242,13 +245,24 @@ def _write_shard(s, frames, cfg):
     s["last_time_value"] = frames[-1][0]
 
 
+def _seconds_since_new_file(s, n_files):
+    """Update the file count of series ``s`` and return the seconds since it last grew."""
+    now = time.time()
+    if n_files != s.get("n_files_seen") or s.get("last_new_file_seen_at") is None:
+        s["n_files_seen"] = n_files
+        s["last_new_file_seen_at"] = now
+    return now - s["last_new_file_seen_at"]
+
+
 def process_once(state_path, finalize=False, verbose=True):
     """One cron-like iteration: read the JSON, write every shard that has enough files, update the JSON.
 
     With ``finalize=True`` the remaining files (less than a full shard) are
     written as a last, partial shard and the series is closed. This also
-    happens automatically for a series whose newest file is older than the
-    ``finalize_after_s`` config value.
+    happens automatically for a series in which no new file has been seen for
+    ``finalize_after_s`` seconds (config value). This is measured from the file
+    counts recorded in the JSON, not from file modification times, which may
+    be preserved when files are copied.
     Returns the number of shards written.
     """
     state = load_state(state_path)
@@ -256,7 +270,7 @@ def process_once(state_path, finalize=False, verbose=True):
     finalize_after_s = cfg.get("finalize_after_s")
     Path(cfg["output_dir"]).mkdir(parents=True, exist_ok=True)
     n_written = 0
-    for name, (fields, frames, newest_mtime) in _scan(cfg).items():
+    for name, (fields, frames, n_files) in _scan(cfg).items():
         if not frames:
             continue
         if name not in state["series"]:
@@ -275,10 +289,10 @@ def process_once(state_path, finalize=False, verbose=True):
             print(f"[{name}] WARNING: ignoring files older than the last converted time point: {late}")
             pending = [fr for fr in pending if fr[1] not in late]
 
-        idle_s = time.time() - newest_mtime
-        # The settle time must also have passed, otherwise the newest files are not in `frames` yet
-        idle = (finalize_after_s is not None
-                and idle_s >= max(finalize_after_s, cfg["settle_seconds"]))
+        idle_s = _seconds_since_new_file(s, n_files)
+        # All files must have settled too, otherwise some are not in `frames` yet
+        idle = (finalize_after_s is not None and idle_s >= finalize_after_s
+                and len(frames) == n_files)
         if idle and verbose:
             print(f"[{name}] no new file for {idle_s:.0f} s, finalizing")
         finalize_series = finalize or idle

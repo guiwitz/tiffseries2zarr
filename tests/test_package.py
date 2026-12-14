@@ -239,20 +239,22 @@ def test_liveconvert_finalize_after_idle(tmp_path):
 
     inp, state_path = tmp_path / "in", tmp_path / "state.json"
     inp.mkdir()
+    old = time.time() - 1e6
     for t in range(3):
-        tifffile.imwrite(inp / f"Time{t:04d}_Point0000.tiff", np.full((4, 6), t, dtype=np.uint8))
+        f = inp / f"Time{t:04d}_Point0000.tiff"
+        tifffile.imwrite(f, np.full((4, 6), t, dtype=np.uint8))
+        # copied files may keep old modification times: these must not count as idle
+        os.utime(f, (old, old))
     liveconvert.init_state(state_path, {
         "input_dir": inp, "output_dir": tmp_path / "out",
-        "timepoints_per_shard": 2, "settle_seconds": 0, "finalize_after_s": 60,
+        "timepoints_per_shard": 2, "settle_seconds": 0, "finalize_after_s": 0.5,
     })
     with pytest.warns(UserWarning, match="No OME metadata"):
-        assert liveconvert.process_once(state_path) == 1  # recent files: only the full shard
+        assert liveconvert.process_once(state_path) == 1  # only the full shard
     assert not liveconvert.all_finalized(state_path)
 
-    old = time.time() - 120
-    for f in inp.iterdir():
-        os.utime(f, (old, old))
-    assert liveconvert.process_once(state_path) == 1  # idle: partial shard + finalize
+    time.sleep(0.6)  # no new file within finalize_after_s
+    assert liveconvert.process_once(state_path) == 1  # partial shard + finalize
     assert liveconvert.all_finalized(state_path)
     s = liveconvert.load_state(state_path)["series"]["Point0"]
     assert [sh["time_values"] for sh in s["shards"]] == [[0, 1], [2]]
